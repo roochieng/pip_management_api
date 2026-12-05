@@ -1,0 +1,24 @@
+# Local PostgreSQL for development:
+#   docker compose up -d
+#   DATABASE_URL=postgres://pip:pip@localhost:5432/pip_manager
+# These credentials are for local use only.
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pip
+      POSTGRES_PASSWORD: pip
+      POSTGRES_DB: pip_manager
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pip -d pip_manager"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -1,11 +1,12 @@
 /**
- * Data access: maps normalised SQLite rows <-> the domain types in types.ts.
+ * Data access: maps normalised PostgreSQL rows <-> the domain types in types.ts.
  *
  * Readers rebuild the nested domain objects (a PipRecord carries its targets,
  * progress, four stage reviews and historical cycles). Writers persist them
- * back. Business rules live in services/, not here.
+ * back. Business rules live in services/, not here. This is the only module
+ * that writes SQL against the tables.
  */
-import type { Db } from './db/connection.ts';
+import type { Db, Row } from './db/connection.ts';
 import type {
   PipRecord, UserProfile, UserRole, StageReview, PullUpStage, DynamicTargets,
   DynamicProgress, HistoricalCycle, ConfidentialNote, DelegationRule,
@@ -13,45 +14,44 @@ import type {
   CoachStatus, CoachRole,
 } from './types.ts';
 
-type Row = Record<string, any>;
-type SqlValue = string | number | bigint | null;
-
 export const STAGES: PullUpStage[] = ['pullUp1', 'pullUp2', 'pullUp3', 'final'];
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 const opt = <T>(v: T | null | undefined): T | undefined => (v === null || v === undefined ? undefined : v);
-const bool = (v: unknown): boolean => v === 1 || v === true || v === 1n;
+const bool = (v: unknown): boolean => v === true || v === 1 || v === 't';
 const optBool = (v: unknown): boolean | undefined => (v === null || v === undefined ? undefined : bool(v));
 
-/** Convert a JS value to something node:sqlite can bind. */
-function sql(v: unknown): SqlValue {
-  if (v === undefined || v === null) return null;
-  if (typeof v === 'boolean') return v ? 1 : 0;
-  if (typeof v === 'number' || typeof v === 'string' || typeof v === 'bigint') return v;
-  return JSON.stringify(v);
+/**
+ * Convert a JS value for binding. Empty strings become NULL: the domain uses ''
+ * for "not set", and Postgres DATE / TIMESTAMPTZ columns reject ''.
+ */
+function sql(v: unknown): unknown {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v === 'object' && !Array.isArray(v)) return JSON.stringify(v);
+  return v;
 }
 
-function all(db: Db, query: string, ...params: SqlValue[]): Row[] {
-  return db.prepare(query).all(...params) as Row[];
-}
+const quote = (col: string) => `"${col}"`;
 
-/** INSERT ... ON CONFLICT(conflict) DO UPDATE for a flat column map. */
-function upsert(db: Db, table: string, row: Record<string, unknown>, conflict: string[]): void {
+/** INSERT ... ON CONFLICT (conflict) DO UPDATE for a flat column map. */
+async function upsert(db: Db, table: string, row: Record<string, unknown>, conflict: string[]): Promise<void> {
   const cols = Object.keys(row);
-  const updates = cols.filter(c => !conflict.includes(c)).map(c => `${c} = excluded.${c}`);
+  const updates = cols.filter(c => !conflict.includes(c)).map(c => `${quote(c)} = EXCLUDED.${quote(c)}`);
   const text =
-    `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) ` +
-    `ON CONFLICT(${conflict.join(', ')}) ` +
+    `INSERT INTO ${table} (${cols.map(quote).join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) ` +
+    `ON CONFLICT (${conflict.map(quote).join(', ')}) ` +
     (updates.length ? `DO UPDATE SET ${updates.join(', ')}` : 'DO NOTHING');
-  db.prepare(text).run(...cols.map(c => sql(row[c])));
+  await db.query(text, cols.map(c => sql(row[c])));
 }
 
-function insert(db: Db, table: string, row: Record<string, unknown>): void {
+async function insert(db: Db, table: string, row: Record<string, unknown>): Promise<void> {
   const cols = Object.keys(row);
-  db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
-    .run(...cols.map(c => sql(row[c])));
+  await db.query(
+    `INSERT INTO ${table} (${cols.map(quote).join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`,
+    cols.map(c => sql(row[c])),
+  );
 }
 
 /** Unique id with a readable prefix (e.g. `hr-log-…`). */
@@ -319,80 +319,94 @@ function mapUploadRow(r: Row, errors: { field: string; message: string }[]): Upl
 // ---------------------------------------------------------------------------
 // Readers
 // ---------------------------------------------------------------------------
-export function listUsers(db: Db): UserProfile[] {
-  return all(db, 'SELECT * FROM users ORDER BY id').map(mapUser);
+export async function listUsers(db: Db): Promise<UserProfile[]> {
+  return (await db.query('SELECT * FROM users ORDER BY id')).map(mapUser);
 }
 
-export function getUser(db: Db, id: string): UserProfile | undefined {
-  const r = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
+export async function getUser(db: Db, id: string): Promise<UserProfile | undefined> {
+  const [r] = await db.query('SELECT * FROM users WHERE id = $1', [id]);
   return r ? mapUser(r) : undefined;
 }
 
-export function listCoaches(db: Db): CoachProfile[] {
-  return all(db, 'SELECT * FROM coaches ORDER BY id').map(mapCoach);
+/** A manager user matched case-insensitively by email or by name. */
+export async function findManager(db: Db, by: 'email' | 'name', value: string): Promise<UserProfile | undefined> {
+  const [r] = await db.query(
+    `SELECT * FROM users WHERE role = 'manager' AND lower(${by}) = lower($1) ORDER BY id LIMIT 1`,
+    [value.trim()],
+  );
+  return r ? mapUser(r) : undefined;
+}
+
+export async function listCoaches(db: Db): Promise<CoachProfile[]> {
+  return (await db.query('SELECT * FROM coaches ORDER BY id')).map(mapCoach);
 }
 
 /** Load PIPs with all child rows. Pass ids to restrict the set. */
-export function listPips(db: Db, ids?: string[]): PipRecord[] {
+export async function listPips(db: Db, ids?: string[]): Promise<PipRecord[]> {
   if (ids && ids.length === 0) return [];
-  const marks = ids ? ids.map(() => '?').join(',') : '';
-  const childFilter = ids ? ` WHERE pip_id IN (${marks})` : '';
-  const pipFilter = ids ? ` WHERE id IN (${marks})` : '';
-  const params = ids ?? [];
+  const childFilter = ids ? ' WHERE pip_id = ANY($1)' : '';
+  const params = ids ? [ids] : [];
+
+  const [pipRows, targetRows, progressRows, reviewRows, historyRows] = await Promise.all([
+    db.query(`SELECT * FROM pips${ids ? ' WHERE id = ANY($1)' : ''} ORDER BY created_at DESC NULLS LAST, id`, params),
+    db.query(`SELECT * FROM pip_targets${childFilter}`, params),
+    db.query(`SELECT * FROM pip_progress${childFilter}`, params),
+    db.query(`SELECT * FROM stage_reviews${childFilter}`, params),
+    db.query(`SELECT * FROM historical_cycles${childFilter} ORDER BY start_date DESC NULLS LAST, cycle_id`, params),
+  ]);
 
   const targets: Record<string, Row> = {};
-  all(db, `SELECT * FROM pip_targets${childFilter}`, ...params).forEach(r => { targets[r.pip_id] = r; });
+  targetRows.forEach(r => { targets[r.pip_id] = r; });
   const progress: Record<string, Row> = {};
-  all(db, `SELECT * FROM pip_progress${childFilter}`, ...params).forEach(r => { progress[r.pip_id] = r; });
+  progressRows.forEach(r => { progress[r.pip_id] = r; });
   const reviews: Record<string, Record<string, Row>> = {};
-  all(db, `SELECT * FROM stage_reviews${childFilter}`, ...params)
-    .forEach(r => { (reviews[r.pip_id] ||= {})[r.stage] = r; });
+  reviewRows.forEach(r => { (reviews[r.pip_id] ||= {})[r.stage] = r; });
   const history: Record<string, HistoricalCycle[]> = {};
-  all(db, `SELECT * FROM historical_cycles${childFilter} ORDER BY start_date DESC`, ...params)
-    .forEach(r => { (history[r.pip_id] ||= []).push(mapHistoricalCycle(r)); });
+  historyRows.forEach(r => { (history[r.pip_id] ||= []).push(mapHistoricalCycle(r)); });
 
-  return all(db, `SELECT * FROM pips${pipFilter} ORDER BY created_at DESC, id`, ...params)
-    .map(r => mapPip(r, targets[r.id], progress[r.id], reviews[r.id], history[r.id]));
+  return pipRows.map(r => mapPip(r, targets[r.id], progress[r.id], reviews[r.id], history[r.id]));
 }
 
-export function getPip(db: Db, id: string): PipRecord | undefined {
-  return listPips(db, [id])[0];
+export async function getPip(db: Db, id: string): Promise<PipRecord | undefined> {
+  return (await listPips(db, [id]))[0];
 }
 
-export function listConfidentialNotes(db: Db): Record<string, ConfidentialNote> {
+export async function listConfidentialNotes(db: Db): Promise<Record<string, ConfidentialNote>> {
   const out: Record<string, ConfidentialNote> = {};
-  all(db, 'SELECT * FROM confidential_notes').forEach(r => { out[r.pip_id] = mapConfidentialNote(r); });
+  (await db.query('SELECT * FROM confidential_notes')).forEach(r => { out[r.pip_id] = mapConfidentialNote(r); });
   return out;
 }
 
-export function getConfidentialNote(db: Db, pipId: string): ConfidentialNote | undefined {
-  const r = db.prepare('SELECT * FROM confidential_notes WHERE pip_id = ?').get(pipId) as Row | undefined;
+export async function getConfidentialNote(db: Db, pipId: string): Promise<ConfidentialNote | undefined> {
+  const [r] = await db.query('SELECT * FROM confidential_notes WHERE pip_id = $1', [pipId]);
   return r ? mapConfidentialNote(r) : undefined;
 }
 
-export function listDelegations(db: Db): DelegationRule[] {
-  return all(db, 'SELECT * FROM delegations ORDER BY start_date DESC, id DESC').map(mapDelegation);
+export async function listDelegations(db: Db): Promise<DelegationRule[]> {
+  return (await db.query('SELECT * FROM delegations ORDER BY start_date DESC NULLS LAST, id DESC')).map(mapDelegation);
 }
 
-export function getDelegation(db: Db, id: string): DelegationRule | undefined {
-  const r = db.prepare('SELECT * FROM delegations WHERE id = ?').get(id) as Row | undefined;
+export async function getDelegation(db: Db, id: string): Promise<DelegationRule | undefined> {
+  const [r] = await db.query('SELECT * FROM delegations WHERE id = $1', [id]);
   return r ? mapDelegation(r) : undefined;
 }
 
-export function listCoachingSessions(db: Db): CoachingSession[] {
-  return all(db, 'SELECT * FROM coaching_sessions ORDER BY created_at DESC, id DESC').map(mapCoachingSession);
+export async function listCoachingSessions(db: Db): Promise<CoachingSession[]> {
+  return (await db.query('SELECT * FROM coaching_sessions ORDER BY created_at DESC NULLS LAST, id DESC')).map(mapCoachingSession);
 }
 
-export function listHrLogs(db: Db): HrGovernanceLog[] {
-  return all(db, 'SELECT * FROM hr_governance_logs ORDER BY timestamp DESC, id DESC').map(mapHrLog);
+export async function listHrLogs(db: Db): Promise<HrGovernanceLog[]> {
+  return (await db.query('SELECT * FROM hr_governance_logs ORDER BY "timestamp" DESC, id DESC')).map(mapHrLog);
 }
 
-export function listUploadRows(db: Db): UploadRowValidation[] {
+export async function listUploadRows(db: Db): Promise<UploadRowValidation[]> {
+  const [rows, errorRows] = await Promise.all([
+    db.query('SELECT * FROM upload_rows ORDER BY seq'),
+    db.query('SELECT * FROM upload_row_errors ORDER BY id'),
+  ]);
   const errors: Record<string, { field: string; message: string }[]> = {};
-  all(db, 'SELECT * FROM upload_row_errors ORDER BY id').forEach(r => {
-    (errors[r.row_id] ||= []).push({ field: r.field, message: r.message });
-  });
-  return all(db, 'SELECT * FROM upload_rows ORDER BY rowid').map(r => mapUploadRow(r, errors[r.id] || []));
+  errorRows.forEach(r => { (errors[r.row_id] ||= []).push({ field: r.field, message: r.message }); });
+  return rows.map(r => mapUploadRow(r, errors[r.id] || []));
 }
 
 // ---------------------------------------------------------------------------
@@ -400,8 +414,8 @@ export function listUploadRows(db: Db): UploadRowValidation[] {
 // ---------------------------------------------------------------------------
 
 /** Persist a whole PipRecord (row + targets + progress + reviews + history). */
-export function savePip(db: Db, p: PipRecord): void {
-  upsert(db, 'pips', {
+export async function savePip(db: Db, p: PipRecord): Promise<void> {
+  await upsert(db, 'pips', {
     id: p.id,
     sfid: p.sfid,
     staff_id: p.staffId,
@@ -444,7 +458,7 @@ export function savePip(db: Db, p: PipRecord): void {
   }, ['id']);
 
   const t = p.targets;
-  upsert(db, 'pip_targets', {
+  await upsert(db, 'pip_targets', {
     pip_id: p.id,
     sop_compliance_required: t.sopComplianceRequired,
     target_turnaround_days: t.targetTurnaroundDays,
@@ -457,7 +471,7 @@ export function savePip(db: Db, p: PipRecord): void {
   }, ['pip_id']);
 
   const g = p.currentProgress;
-  upsert(db, 'pip_progress', {
+  await upsert(db, 'pip_progress', {
     pip_id: p.id,
     credit_enrollment_current_kes: g.creditEnrollmentCurrentKes,
     weekly_conversion_avg_pct: g.weeklyConversionAvgPct,
@@ -471,7 +485,7 @@ export function savePip(db: Db, p: PipRecord): void {
 
   for (const stage of STAGES) {
     const r = p.reviews[stage];
-    upsert(db, 'stage_reviews', {
+    await upsert(db, 'stage_reviews', {
       pip_id: p.id,
       stage,
       scheduled_date: r.scheduledDate,
@@ -500,7 +514,7 @@ export function savePip(db: Db, p: PipRecord): void {
 
   // Archived cycles are immutable snapshots: insert new ones, never rewrite.
   for (const c of p.historicalCycles || []) {
-    upsert(db, 'historical_cycles', {
+    await upsert(db, 'historical_cycles', {
       cycle_id: c.cycleId,
       pip_id: p.id,
       cycle_name: c.cycleName,
@@ -523,8 +537,8 @@ export function savePip(db: Db, p: PipRecord): void {
   }
 }
 
-export function insertHrLog(db: Db, log: HrGovernanceLog): void {
-  insert(db, 'hr_governance_logs', {
+export async function insertHrLog(db: Db, log: HrGovernanceLog): Promise<void> {
+  await insert(db, 'hr_governance_logs', {
     id: log.id,
     pip_id: log.pipId || null,
     staff_name: log.staffName,
@@ -539,8 +553,8 @@ export function insertHrLog(db: Db, log: HrGovernanceLog): void {
   });
 }
 
-export function saveConfidentialNote(db: Db, n: ConfidentialNote): void {
-  upsert(db, 'confidential_notes', {
+export async function saveConfidentialNote(db: Db, n: ConfidentialNote): Promise<void> {
+  await upsert(db, 'confidential_notes', {
     id: n.id,
     pip_id: n.pipId,
     regional_manager_id: n.regionalManagerId,
@@ -553,8 +567,8 @@ export function saveConfidentialNote(db: Db, n: ConfidentialNote): void {
   }, ['pip_id']);
 }
 
-export function saveDelegation(db: Db, d: DelegationRule): void {
-  upsert(db, 'delegations', {
+export async function saveDelegation(db: Db, d: DelegationRule): Promise<void> {
+  await upsert(db, 'delegations', {
     id: d.id,
     regional_manager_id: d.regionalManagerId,
     regional_manager_name: d.regionalManagerName,
@@ -568,8 +582,8 @@ export function saveDelegation(db: Db, d: DelegationRule): void {
   }, ['id']);
 }
 
-export function insertCoachingSession(db: Db, s: CoachingSession): void {
-  insert(db, 'coaching_sessions', {
+export async function insertCoachingSession(db: Db, s: CoachingSession): Promise<void> {
+  await insert(db, 'coaching_sessions', {
     id: s.id,
     pip_id: s.pipId,
     staff_name: s.staffName,
@@ -585,8 +599,8 @@ export function insertCoachingSession(db: Db, s: CoachingSession): void {
 }
 
 /** Insert or update one staging row and replace its validation errors. */
-export function saveUploadRow(db: Db, r: UploadRowValidation): void {
-  upsert(db, 'upload_rows', {
+export async function saveUploadRow(db: Db, r: UploadRowValidation): Promise<void> {
+  await upsert(db, 'upload_rows', {
     id: r.id,
     region: r.region,
     area: r.area,
@@ -609,15 +623,14 @@ export function saveUploadRow(db: Db, r: UploadRowValidation): void {
     is_duplicate_active_pip: r.isDuplicateActivePip,
     status: r.status,
   }, ['id']);
-  db.prepare('DELETE FROM upload_row_errors WHERE row_id = ?').run(r.id);
-  for (const e of r.errors) insert(db, 'upload_row_errors', { row_id: r.id, field: e.field, message: e.message });
+  await db.query('DELETE FROM upload_row_errors WHERE row_id = $1', [r.id]);
+  for (const e of r.errors) await insert(db, 'upload_row_errors', { row_id: r.id, field: e.field, message: e.message });
 }
 
-export function clearUploadRows(db: Db): void {
-  db.exec('DELETE FROM upload_row_errors; DELETE FROM upload_rows;');
+export async function clearUploadRows(db: Db): Promise<void> {
+  await db.exec('DELETE FROM upload_row_errors; DELETE FROM upload_rows;');
 }
 
-export function deleteUploadRows(db: Db, ids: string[]): void {
-  const stmt = db.prepare('DELETE FROM upload_rows WHERE id = ?');
-  for (const id of ids) stmt.run(id);
+export async function deleteUploadRows(db: Db, ids: string[]): Promise<void> {
+  if (ids.length) await db.query('DELETE FROM upload_rows WHERE id = ANY($1)', [ids]);
 }

@@ -4,14 +4,14 @@
  */
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pip-api-'));
-process.env.DB_PATH = path.join(tmp, 'test.db');
+// In-memory embedded Postgres by default. Set TEST_DATABASE_URL to run the
+// suite against a real (disposable!) PostgreSQL database: it is wiped and reseeded.
+// DATABASE_URL is pinned here so a developer's .env never points tests at real data.
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || '';
+process.env.PGLITE_DIR = 'memory://';
 process.env.ALLOW_RESET = 'true';
 
 const HR = 'usr-hr-01';
@@ -34,6 +34,8 @@ async function call(method: string, url: string, actor?: string, body?: unknown)
 }
 
 before(async () => {
+  const { rebuildDatabase } = await import('../src/db/connection.ts');
+  await rebuildDatabase({ seed: true });
   const { createApp } = await import('../src/app.ts');
   server = createApp().listen(0);
   await new Promise(r => server.once('listening', r));
@@ -43,8 +45,7 @@ before(async () => {
 after(async () => {
   const { closeDb } = await import('../src/db/connection.ts');
   await new Promise(r => server.close(r));
-  closeDb();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  await closeDb();
 });
 
 describe('access', () => {

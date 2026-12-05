@@ -28,8 +28,8 @@ The React frontend lives in [**pip_manager**](https://github.com/roochieng/pip_m
 |---|---|
 | Runtime | Node.js 22.13+ (TypeScript run with `tsx`, no build step) |
 | HTTP | Express 4 + `cors` |
-| Database | SQLite through Node's built‑in `node:sqlite` (no native module to compile) |
-| Tests | `node:test` end‑to‑end against a throwaway database |
+| Database | PostgreSQL (13+, tested shape for 18) through `pg`; embedded PGlite fallback for zero‑install local runs |
+| Tests | `node:test` end‑to‑end against an in‑memory Postgres (or `TEST_DATABASE_URL`) |
 
 ---
 
@@ -37,10 +37,24 @@ The React frontend lives in [**pip_manager**](https://github.com/roochieng/pip_m
 
 ```bash
 npm install
+cp .env.example .env
+```
+
+Point the API at a PostgreSQL database by setting `DATABASE_URL` in `.env`. Either:
+
+- **An existing Postgres** (e.g. a local install): create an empty database, then
+  `DATABASE_URL=postgres://<user>:<password>@localhost:5432/pip_manager`
+- **Docker:** `docker compose up -d` starts Postgres 18 with
+  `DATABASE_URL=postgres://pip:pip@localhost:5432/pip_manager`
+
+Then:
+
+```bash
+npm run db:build   # create tables + load seed data (optional: done automatically when the DB is empty)
 npm run dev        # http://localhost:4000, restarts on file changes
 ```
 
-On first start the database file (`db/pip_manager.db`) is built from `db/schema.sql`, `db/seed.sql` and `db/sample_uploads.sql`. The generated file is git‑ignored.
+If `DATABASE_URL` is left empty, the API runs on **embedded Postgres (PGlite)** stored in `db/pglite-data/`, so it works with nothing installed. Same SQL, same schema; use it for quick local runs only.
 
 Check it is up:
 
@@ -60,7 +74,9 @@ Copy `.env.example` to `.env`:
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `4000` | Port to listen on |
-| `DB_PATH` | `db/pip_manager.db` | SQLite file (relative to the repo root) |
+| `DATABASE_URL` | _(empty)_ | PostgreSQL connection string. Empty → embedded PGlite |
+| `DB_POOL_SIZE` | `10` | Max pool connections (Postgres only) |
+| `PGLITE_DIR` | `db/pglite-data` | Embedded PGlite data directory, or `memory://` |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma‑separated browser origins allowed to call the API |
 | `ALLOW_RESET` | `true` | Enables `POST /api/admin/reset` (rebuild from seed). Set `false` outside demos. |
 
@@ -72,7 +88,7 @@ Copy `.env.example` to `.env`:
 |---|---|
 | `npm run dev` | Start with file watching |
 | `npm start` | Start |
-| `npm run db:build` | Drop and rebuild the database from schema + seed + sample uploads |
+| `npm run db:build` | Drop and rebuild the `public` schema from schema + seed + sample uploads (**wipes data**) |
 | `npm run db:build -- --no-seed` | Rebuild schema only |
 | `npm test` | End‑to‑end API tests |
 | `npm run lint` | `tsc --noEmit` type check |
@@ -88,7 +104,7 @@ src/
   routes.ts            REST endpoints and permission checks
   auth.ts              Caller identity (X-Actor-Id) and RBAC rules
   domain.ts            Pure rules: cycle schedule, coach eligibility/capacity
-  repository.ts        SQLite rows <-> domain types (reads and writes)
+  repository.ts        Postgres rows <-> domain types (reads and writes)
   services/
     pips.ts            Reviews, activation, extension, rescission, coach assignment
     uploads.ts         Bulk upload: ingest, rectify, commit (merge by SFID)
@@ -208,7 +224,11 @@ All `/api/*` routes need `X-Actor-Id`. Errors return `{ "error": "message" }` wi
 
 ## Database
 
-Normalised SQLite schema ([`db/schema.sql`](db/schema.sql)): `users`, `coaches`, `pips`, `pip_targets` (1:1), `pip_progress` (1:1), `stage_reviews` (4 per PIP), `historical_cycles`, `coaching_sessions`, `hr_governance_logs`, `confidential_notes`, `delegations`, `upload_rows`, `upload_row_errors`.
+Normalised PostgreSQL schema ([`db/schema.sql`](db/schema.sql)): `users`, `coaches`, `pips`, `pip_targets` (1:1), `pip_progress` (1:1), `stage_reviews` (4 per PIP), `historical_cycles`, `coaching_sessions`, `hr_governance_logs`, `confidential_notes`, `delegations`, `upload_rows`, `upload_row_errors`.
+
+Types: `BOOLEAN` flags, `NUMERIC(14,2)` money (KES), `DATE` for cycle and review dates, `TIMESTAMPTZ` for event times, identity columns for log tables. A partial unique index (`uq_pips_active_sfid`) enforces **one active PIP per SFID** in the database itself, not only in code. Every write runs in a transaction that takes a Postgres advisory lock, so concurrent API instances apply mutations one at a time (coach caseload caps stay correct).
+
+Connection handling lives in [`src/db/connection.ts`](src/db/connection.ts): the API connects on start, and builds the schema and seed data if the database has no tables.
 
 To change demo data, edit `db/seed.sql` and run `npm run db:build` (or call `POST /api/admin/reset`).
 
@@ -231,7 +251,7 @@ To change demo data, edit `db/seed.sql` and run `npm run db:build` (or call `POS
 npm test
 ```
 
-The tests build a temporary database from the seed data and drive the full workflow over HTTP: upload → rectify → commit → activate → manager review → AC review → extend → rescind, plus permission checks, delegations, transfers and reset.
+The tests build an in‑memory Postgres (PGlite) from the seed data. To run them against a real server, point `TEST_DATABASE_URL` at a **disposable** database (it is wiped). They drive the full workflow over HTTP: upload → rectify → commit → activate → manager review → AC review → extend → rescind, plus permission checks, delegations, transfers and reset.
 
 ---
 
@@ -240,5 +260,5 @@ The tests build a temporary database from the seed data and drive the full workf
 - **Authentication:** replace `X-Actor-Id` with SSO (e.g. Google Workspace) before go‑live.
 - **SuccessFactors check:** per the demo, uploads should check SFID, name and email against SuccessFactors at go‑live. That would slot into `services/uploads.ts` validation.
 - **Scorecard intake:** the PIP list is expected to come from the Asili Monthly Scorecard flow (Dataiku → AppSheet). An import endpoint fed from that final list can reuse `ingestUploadRows`.
-- **Database:** SQLite suits a pilot on one instance. For several instances, move to Postgres; `repository.ts` is the only file that talks SQL.
+- **Database:** use a managed PostgreSQL (e.g. Cloud SQL) via `DATABASE_URL`, with backups. PGlite is a dev dependency only; production installs (`npm ci --omit=dev`) must set `DATABASE_URL`. Set `ALLOW_RESET=false`.
 - **Notifications and reminders** (review reminders, HR final push) are in the PDD but not built yet.

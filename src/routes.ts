@@ -2,9 +2,9 @@
  * REST routes. Reads return domain objects; every write returns a Delta
  * (the records it changed) so the client can patch its state in place.
  */
-import { Router, type Request } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { actorOf, assertCan, can, requireActor } from './auth.ts';
-import { buildDatabase, closeDb, getDb } from './db/connection.ts';
+import { getDb, rebuildDatabase } from './db/connection.ts';
 import { config } from './config.ts';
 import { isISODate, isPullUpStage } from './domain.ts';
 import { badRequest, forbidden, notFound } from './errors.ts';
@@ -12,14 +12,29 @@ import * as repo from './repository.ts';
 import * as pips from './services/pips.ts';
 import * as uploads from './services/uploads.ts';
 import * as gov from './services/governance.ts';
-import type { PullUpStage } from './types.ts';
+import type { PullUpStage, UserProfile } from './types.ts';
 
 export const router = Router();
 
-router.get('/health', (_req, res) => {
-  getDb().prepare('SELECT 1').get();
+/**
+ * Express 4 does not catch rejected promises: wrap every async handler so
+ * errors (validation, 403, 404, database) reach the error middleware.
+ */
+type Handler = (req: Request, res: Response) => Promise<unknown> | unknown;
+const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
+  Promise.resolve()
+    .then(() => fn(req, res))
+    .catch(next);
+};
+
+/** Send whatever the handler resolves to as JSON. */
+const json = (fn: (req: Request) => Promise<unknown> | unknown) =>
+  h(async (req, res) => { res.json(await fn(req)); });
+
+router.get('/health', h(async (_req, res) => {
+  await (await getDb()).query('SELECT 1');
   res.json({ status: 'ok' });
-});
+}));
 
 // Everything below needs a known caller.
 router.use('/api', requireActor);
@@ -40,84 +55,85 @@ const optionalDate = (v: unknown): string | undefined => {
 // ---------------------------------------------------------------------------
 
 /** Who the API thinks the caller is, plus any active RM delegation. */
-router.get('/api/me', (req, res) => {
+router.get('/api/me', json(req => {
   const actor = actorOf(req);
-  res.json({ user: actor.user, delegation: actor.delegation ?? null });
-});
+  return { user: actor.user, delegation: actor.delegation ?? null };
+}));
 
 /**
  * Everything the SPA needs on load. Confidential RM notes are only included
  * for HR, RMs and active RM delegates.
  */
-router.get('/api/bootstrap', (req, res) => {
+router.get('/api/bootstrap', json(async req => {
   const actor = actorOf(req);
-  const db = getDb();
-  const users: Record<string, ReturnType<typeof repo.listUsers>[number]> = {};
-  repo.listUsers(db).forEach(u => { users[u.id] = u; });
-  res.json({
-    users,
-    coaches: repo.listCoaches(db),
-    pips: repo.listPips(db),
-    confidentialNotes: can.viewConfidential(actor) ? repo.listConfidentialNotes(db) : {},
-    delegations: repo.listDelegations(db),
-    coachingSessions: repo.listCoachingSessions(db),
-    hrLogs: repo.listHrLogs(db),
-    uploadRows: can.manageLifecycle(actor) ? repo.listUploadRows(db) : [],
-  });
-});
+  const db = await getDb();
+  const [userList, coaches, pipList, notes, delegations, coachingSessions, hrLogs, uploadRows] = await Promise.all([
+    repo.listUsers(db),
+    repo.listCoaches(db),
+    repo.listPips(db),
+    can.viewConfidential(actor) ? repo.listConfidentialNotes(db) : Promise.resolve({}),
+    repo.listDelegations(db),
+    repo.listCoachingSessions(db),
+    repo.listHrLogs(db),
+    can.manageLifecycle(actor) ? repo.listUploadRows(db) : Promise.resolve([]),
+  ]);
+  const users: Record<string, UserProfile> = {};
+  userList.forEach(u => { users[u.id] = u; });
+  return { users, coaches, pips: pipList, confidentialNotes: notes, delegations, coachingSessions, hrLogs, uploadRows };
+}));
 
-router.get('/api/users', (_req, res) => res.json(repo.listUsers(getDb())));
-router.get('/api/coaches', (_req, res) => res.json(repo.listCoaches(getDb())));
-router.get('/api/pips', (_req, res) => res.json(repo.listPips(getDb())));
-router.get('/api/pips/:id', (req, res) => {
-  const pip = repo.getPip(getDb(), req.params.id);
+router.get('/api/users', json(async () => repo.listUsers(await getDb())));
+router.get('/api/coaches', json(async () => repo.listCoaches(await getDb())));
+router.get('/api/pips', json(async () => repo.listPips(await getDb())));
+router.get('/api/pips/:id', json(async req => {
+  const pip = await repo.getPip(await getDb(), req.params.id);
   if (!pip) throw notFound(`PIP ${req.params.id} not found.`);
-  res.json(pip);
-});
-router.get('/api/delegations', (_req, res) => res.json(repo.listDelegations(getDb())));
-router.get('/api/coaching-sessions', (_req, res) => res.json(repo.listCoachingSessions(getDb())));
-router.get('/api/hr-logs', (_req, res) => res.json(repo.listHrLogs(getDb())));
-router.get('/api/confidential-notes', (req, res) => {
+  return pip;
+}));
+router.get('/api/delegations', json(async () => repo.listDelegations(await getDb())));
+router.get('/api/coaching-sessions', json(async () => repo.listCoachingSessions(await getDb())));
+router.get('/api/hr-logs', json(async () => repo.listHrLogs(await getDb())));
+router.get('/api/confidential-notes', json(async req => {
   assertCan(can.viewConfidential(actorOf(req)), 'view confidential notes');
-  res.json(repo.listConfidentialNotes(getDb()));
-});
-router.get('/api/uploads', (req, res) => {
+  return repo.listConfidentialNotes(await getDb());
+}));
+router.get('/api/uploads', json(async req => {
   assertCan(can.manageLifecycle(actorOf(req)), 'view the upload staging area');
-  res.json(repo.listUploadRows(getDb()));
-});
+  return repo.listUploadRows(await getDb());
+}));
 
 // ---------------------------------------------------------------------------
 // Reviews
 // ---------------------------------------------------------------------------
-router.post('/api/pips/:id/reviews/:stage/manager', (req, res) => {
+router.post('/api/pips/:id/reviews/:stage/manager', json(req => {
   const actor = actorOf(req);
   assertCan(can.submitManagerReview(actor), 'submit manager assessments');
-  res.json(pips.submitManagerReview(actor, req.params.id, stageParam(req), req.body ?? {}));
-});
+  return pips.submitManagerReview(actor, req.params.id, stageParam(req), req.body ?? {});
+}));
 
-router.post('/api/pips/:id/reviews/:stage/reflection', (req, res) => {
+router.post('/api/pips/:id/reviews/:stage/reflection', json(req => {
   const actor = actorOf(req);
   assertCan(can.submitStaffReflection(actor), 'submit staff reflections');
-  res.json(pips.submitStaffReflection(actor, req.params.id, stageParam(req), req.body?.reflection));
-});
+  return pips.submitStaffReflection(actor, req.params.id, stageParam(req), req.body?.reflection);
+}));
 
-router.post('/api/pips/:id/reviews/:stage/ac', (req, res) => {
+router.post('/api/pips/:id/reviews/:stage/ac', json(req => {
   const actor = actorOf(req);
   assertCan(can.submitAcReview(actor), 'submit Area Coordinator reviews');
-  res.json(pips.submitAcReview(actor, req.params.id, stageParam(req), req.body?.notes));
-});
+  return pips.submitAcReview(actor, req.params.id, stageParam(req), req.body?.notes);
+}));
 
-router.post('/api/pips/:id/reviews/:stage/rm', (req, res) => {
+router.post('/api/pips/:id/reviews/:stage/rm', json(req => {
   const actor = actorOf(req);
   assertCan(can.submitRmReview(actor), 'submit Regional Manager reviews');
-  res.json(pips.submitRmReview(actor, req.params.id, stageParam(req), req.body?.notes));
-});
+  return pips.submitRmReview(actor, req.params.id, stageParam(req), req.body?.notes);
+}));
 
-router.put('/api/pips/:id/confidential-note', (req, res) => {
+router.put('/api/pips/:id/confidential-note', json(req => {
   const actor = actorOf(req);
   assertCan(can.viewConfidential(actor), 'write confidential notes');
-  res.json(gov.upsertConfidentialNote(actor, req.params.id, req.body ?? {}));
-});
+  return gov.upsertConfidentialNote(actor, req.params.id, req.body ?? {});
+}));
 
 // ---------------------------------------------------------------------------
 // HR lifecycle & alignment
@@ -128,102 +144,101 @@ const hrOnly = (req: Request, action: string) => {
   return actor;
 };
 
-router.post('/api/pips/bulk-activate', (req, res) => {
+router.post('/api/pips/bulk-activate', json(req => {
   const actor = hrOnly(req, 'activate PIPs');
   const ids = req.body?.pipIds;
   if (!Array.isArray(ids) || !ids.every(i => typeof i === 'string')) throw badRequest('pipIds must be an array of strings.');
-  res.json(pips.bulkActivatePips(actor, ids, optionalDate(req.body?.startDate)));
-});
+  return pips.bulkActivatePips(actor, ids, optionalDate(req.body?.startDate));
+}));
 
-router.post('/api/pips/:id/activate', (req, res) => {
+router.post('/api/pips/:id/activate', json(req => {
   const actor = hrOnly(req, 'activate PIPs');
-  res.json(pips.activatePip(actor, req.params.id, optionalDate(req.body?.startDate)));
-});
+  return pips.activatePip(actor, req.params.id, optionalDate(req.body?.startDate));
+}));
 
-router.post('/api/pips/:id/rescind', (req, res) => {
+router.post('/api/pips/:id/rescind', json(req => {
   const actor = hrOnly(req, 'rescind PIPs');
-  res.json(pips.rescindPip(actor, req.params.id, req.body?.reason));
-});
+  return pips.rescindPip(actor, req.params.id, req.body?.reason);
+}));
 
-router.post('/api/pips/:id/extend', (req, res) => {
+router.post('/api/pips/:id/extend', json(req => {
   const actor = hrOnly(req, 'extend PIPs');
-  res.json(pips.extendPip(actor, req.params.id, req.body?.carryForwardNotes, optionalDate(req.body?.startDate)));
-});
+  return pips.extendPip(actor, req.params.id, req.body?.carryForwardNotes, optionalDate(req.body?.startDate));
+}));
 
-router.post('/api/pips/:id/coach', (req, res) => {
+router.post('/api/pips/:id/coach', json(req => {
   const actor = hrOnly(req, 'assign coaches');
   const coachId = req.body?.coachId;
   if (typeof coachId !== 'string' || !coachId) throw badRequest('coachId is required.');
-  res.json(pips.assignCoach(actor, req.params.id, coachId, req.body?.override === true));
-});
+  return pips.assignCoach(actor, req.params.id, coachId, req.body?.override === true);
+}));
 
-router.post('/api/coaches/auto-assign', (req, res) => {
+router.post('/api/coaches/auto-assign', json(req => {
   hrOnly(req, 'run coach auto-assignment');
-  res.json(pips.autoAssignCoaches());
-});
+  return pips.autoAssignCoaches();
+}));
 
-router.post('/api/pips/:id/transfer', (req, res) => {
+router.post('/api/pips/:id/transfer', json(req => {
   const actor = hrOnly(req, 'transfer staff between managers');
   const managerId = req.body?.managerId;
   if (typeof managerId !== 'string' || !managerId) throw badRequest('managerId is required.');
   const region = typeof req.body?.region === 'string' && req.body.region ? req.body.region : undefined;
-  res.json(pips.transferStaffManager(actor, req.params.id, managerId, region));
-});
+  return pips.transferStaffManager(actor, req.params.id, managerId, region);
+}));
 
-router.post('/api/hr-logs', (req, res) => {
+router.post('/api/hr-logs', json(req => {
   const actor = hrOnly(req, 'write audit entries');
-  res.json(gov.addHrLog(actor, req.body ?? {}));
-});
+  return gov.addHrLog(actor, req.body ?? {});
+}));
 
 // ---------------------------------------------------------------------------
 // Bulk upload
 // ---------------------------------------------------------------------------
-router.post('/api/uploads', (req, res) => {
+router.post('/api/uploads', json(req => {
   hrOnly(req, 'upload PIP lists');
-  res.json(uploads.ingestUploadRows(req.body?.rows));
-});
+  return uploads.ingestUploadRows(req.body?.rows);
+}));
 
-router.patch('/api/uploads/:rowId', (req, res) => {
+router.patch('/api/uploads/:rowId', json(req => {
   hrOnly(req, 'edit upload rows');
-  res.json(uploads.rectifyUploadRow(req.params.rowId, req.body?.field, req.body?.value));
-});
+  return uploads.rectifyUploadRow(req.params.rowId, req.body?.field, req.body?.value);
+}));
 
-router.post('/api/uploads/commit', (req, res) => {
+router.post('/api/uploads/commit', json(req => {
   const actor = hrOnly(req, 'commit uploads');
-  res.json(uploads.commitUploadRows(actor, req.body?.rowIds));
-});
+  return uploads.commitUploadRows(actor, req.body?.rowIds);
+}));
 
-router.post('/api/uploads/sample', (req, res) => {
+router.post('/api/uploads/sample', json(req => {
   hrOnly(req, 'load the sample upload batch');
-  res.json(uploads.loadSampleUploadBatch());
-});
+  return uploads.loadSampleUploadBatch();
+}));
 
 // ---------------------------------------------------------------------------
 // Delegations & coaching
 // ---------------------------------------------------------------------------
-router.post('/api/delegations', (req, res) => {
+router.post('/api/delegations', json(req => {
   assertCan(can.manageDelegations(actorOf(req)), 'create delegations');
-  res.json(gov.createDelegation(req.body ?? {}));
-});
+  return gov.createDelegation(req.body ?? {});
+}));
 
-router.post('/api/delegations/:id/toggle', (req, res) => {
+router.post('/api/delegations/:id/toggle', json(req => {
   assertCan(can.manageDelegations(actorOf(req)), 'change delegations');
-  res.json(gov.toggleDelegation(req.params.id));
-});
+  return gov.toggleDelegation(req.params.id);
+}));
 
-router.post('/api/coaching-sessions', (req, res) => {
+router.post('/api/coaching-sessions', json(req => {
   const actor = actorOf(req);
   assertCan(can.logCoachingSession(actor), 'log coaching sessions');
-  res.json(gov.addCoachingSession(actor, req.body ?? {}));
-});
+  return gov.addCoachingSession(actor, req.body ?? {});
+}));
 
 // ---------------------------------------------------------------------------
 // Admin (local development / demos only)
 // ---------------------------------------------------------------------------
-router.post('/api/admin/reset', (_req, res) => {
+router.post('/api/admin/reset', json(async () => {
   if (!config.allowReset) throw forbidden('Reset is disabled on this server (ALLOW_RESET=false).');
-  closeDb();
-  buildDatabase(config.dbPath);
-  pips.autoAssignCoaches();
-  res.json({ status: 'reset' });
-});
+  await rebuildDatabase({ seed: true });
+  await pips.autoAssignCoaches();
+  return { status: 'reset' };
+}));

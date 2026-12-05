@@ -4,8 +4,5 @@ coverage/
 *.log
 .env*
 !.env.example
-# The SQLite database is generated from db/schema.sql + db/seed.sql
-db/*.db
-db/*.db-journal
-db/*.db-wal
-db/*.db-shm
+# Embedded PGlite data (used when DATABASE_URL is empty)
+db/pglite-data/

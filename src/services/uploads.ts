@@ -6,7 +6,7 @@ import { loadSampleUploads, transaction, type Db } from '../db/connection.ts';
 import type { Actor } from '../auth.ts';
 import { addDaysToDate, archiveCycle, CYCLE_DAYS, freshReviews, isActivePipStatus, todayISO } from '../domain.ts';
 import { badRequest, notFound } from '../errors.ts';
-import { clearUploadRows, deleteUploadRows, getUser, listPips, listUploadRows, newId, saveUploadRow } from '../repository.ts';
+import { clearUploadRows, deleteUploadRows, findManager, getUser, listPips, listUploadRows, newId, saveUploadRow } from '../repository.ts';
 import type { PipRecord, UploadRowValidation } from '../types.ts';
 import { Changes, type Delta } from './changes.ts';
 import { runPipMutation } from './pips.ts';
@@ -31,44 +31,44 @@ function summary(rows: UploadRowValidation[]) {
 }
 
 /** Replace the staging batch with freshly parsed spreadsheet rows. */
-export function ingestUploadRows(rawRows: unknown): Delta<{ total: number; valid: number; invalid: number }> {
+export async function ingestUploadRows(rawRows: unknown): Promise<Delta<{ total: number; valid: number; invalid: number }>> {
   if (!Array.isArray(rawRows)) throw badRequest('rows must be an array of objects (header -> value).');
   if (rawRows.length > MAX_ROWS) throw badRequest(`At most ${MAX_ROWS} rows per upload.`);
-  return transaction(db => {
+  return transaction(async db => {
     const changes = new Changes(db);
-    const pips = listPips(db);
+    const pips = (await listPips(db));
     const batch = Date.now();
     const rows = rawRows
       .map((raw, i) => ({ ...mapRawRowToUploadRow((raw ?? {}) as Record<string, string>, i), id: `row-${batch}-${i}` }))
       .filter(r => r.sfid.trim() || r.fullName.trim())
       .map(r => validateUploadRow(r, pips));
-    clearUploadRows(db);
-    rows.forEach(r => saveUploadRow(db, r));
+    (await clearUploadRows(db));
+    for (const r of rows) await saveUploadRow(db, r);
     changes.uploadsTouched();
     return changes.toDelta(summary(rows));
   });
 }
 
 /** Inline fix of one staged cell, then re-validate the row. */
-export function rectifyUploadRow(rowId: string, field: string, value: unknown): Delta {
+export async function rectifyUploadRow(rowId: string, field: string, value: unknown): Promise<Delta> {
   if (!(EDITABLE_UPLOAD_FIELDS as readonly string[]).includes(field)) throw badRequest(`${field} is not an editable upload field.`);
   if (typeof value !== 'string') throw badRequest('value must be a string.');
-  return transaction(db => {
+  return transaction(async db => {
     const changes = new Changes(db);
-    const row = listUploadRows(db).find(r => r.id === rowId);
+    const row = (await listUploadRows(db)).find(r => r.id === rowId);
     if (!row) throw notFound(`Upload row ${rowId} not found.`);
     const edited: UploadRowValidation = { ...row, [field as EditableField]: value, status: 'rectified' };
-    saveUploadRow(db, validateUploadRow(edited, listPips(db)));
+    (await saveUploadRow(db, validateUploadRow(edited, (await listPips(db)))));
     changes.uploadsTouched();
     return changes.toDelta();
   });
 }
 
 /** Load the sample staging batch (demo / training). */
-export function loadSampleUploadBatch(): Delta {
-  return transaction(db => {
+export async function loadSampleUploadBatch(): Promise<Delta> {
+  return transaction(async db => {
     const changes = new Changes(db);
-    loadSampleUploads(db);
+    (await loadSampleUploads(db));
     changes.uploadsTouched();
     return changes.toDelta();
   });
@@ -107,15 +107,9 @@ function fromRow(row: UploadRowValidation) {
  * Unmatched managers keep the sheet's name/email with no linked user (HR can
  * realign them from Staff Alignment).
  */
-function managerFor(db: Db, email: string, name: string) {
-  const byEmail = email
-    ? db.prepare("SELECT id FROM users WHERE role = 'manager' AND lower(email) = lower(?)").get(email.trim())
-    : undefined;
-  const byName = !byEmail && name
-    ? db.prepare("SELECT id FROM users WHERE role = 'manager' AND lower(name) = lower(?)").get(name.trim())
-    : undefined;
-  const row = (byEmail ?? byName) as { id: string } | undefined;
-  return row ? getUser(db, row.id) : undefined;
+async function managerFor(db: Db, email: string, name: string) {
+  return (email ? await findManager(db, 'email', email) : undefined)
+    ?? (name ? await findManager(db, 'name', name) : undefined);
 }
 
 /**
@@ -123,15 +117,15 @@ function managerFor(db: Db, email: string, name: string) {
  * is MERGED into that record (current cycle archived as Extended, a fresh Draft
  * cycle replaces it). New SFIDs become new Draft PIPs.
  */
-export function commitUploadRows(actor: Actor, rowIds: unknown): Delta<{ added: number; merged: number }> {
+export async function commitUploadRows(actor: Actor, rowIds: unknown): Promise<Delta<{ added: number; merged: number }>> {
   if (!Array.isArray(rowIds) || !rowIds.every(id => typeof id === 'string')) throw badRequest('rowIds must be an array of strings.');
-  return runPipMutation((db, changes) => {
+  return runPipMutation(async (db, changes) => {
     const selected = new Set(rowIds as string[]);
-    const rows = listUploadRows(db).filter(r => selected.has(r.id) && r.errors.length === 0);
+    const rows = (await listUploadRows(db)).filter(r => selected.has(r.id) && r.errors.length === 0);
     if (rows.length === 0) return { added: 0, merged: 0 };
 
     const activeBySfid = new Map<string, PipRecord>();
-    listPips(db).forEach(p => { if (isActivePipStatus(p.pipStatus)) activeBySfid.set(p.sfid.toLowerCase(), p); });
+    (await listPips(db)).forEach(p => { if (isActivePipStatus(p.pipStatus)) activeBySfid.set(p.sfid.toLowerCase(), p); });
 
     const at = new Date().toISOString();
     let added = 0;
@@ -146,8 +140,8 @@ export function commitUploadRows(actor: Actor, rowIds: unknown): Delta<{ added: 
         continue;
       }
       const b = fromRow(row);
-      const mgr = managerFor(db, row.managerEmail, row.managerName);
-      const rm = mgr?.reportsToId ? getUser(db, mgr.reportsToId) : undefined;
+      const mgr = await managerFor(db, row.managerEmail, row.managerName);
+      const rm = mgr?.reportsToId ? (await getUser(db, mgr.reportsToId)) : undefined;
       const pip: PipRecord = {
         id: newId('pip'),
         sfid: row.sfid.trim(),
@@ -182,14 +176,14 @@ export function commitUploadRows(actor: Actor, rowIds: unknown): Delta<{ added: 
         createdAt: at,
         updatedAt: at,
       };
-      changes.savePip(pip);
+      await changes.savePip(pip);
       activeBySfid.set(pip.sfid.toLowerCase(), pip);
       added++;
     }
 
     for (const { pip: p, row } of mergeTargets.values()) {
       const b = fromRow(row);
-      changes.savePip({
+      await changes.savePip({
         ...p,
         staffName: row.fullName || p.staffName,
         staffEmail: row.emailAddress || p.staffEmail,
@@ -217,7 +211,7 @@ export function commitUploadRows(actor: Actor, rowIds: unknown): Delta<{ added: 
         ],
         updatedAt: at,
       });
-      changes.log({
+      await changes.log({
         pipId: p.id,
         staffName: p.staffName,
         actionType: 'extension',
@@ -229,7 +223,7 @@ export function commitUploadRows(actor: Actor, rowIds: unknown): Delta<{ added: 
       merged++;
     }
 
-    deleteUploadRows(db, rows.map(r => r.id));
+    (await deleteUploadRows(db, rows.map(r => r.id)));
     changes.uploadsTouched();
     return { added: added + merged, merged };
   });

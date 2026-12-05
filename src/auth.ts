@@ -33,20 +33,23 @@ export function activeDelegationFor(userId: string, delegations: DelegationRule[
   return delegations.find(d => d.isActive && d.delegateId === userId && d.startDate <= today && today <= d.endDate);
 }
 
-export function resolveActor(userId: string | undefined): Actor | undefined {
+export async function resolveActor(userId: string | undefined): Promise<Actor | undefined> {
   if (!userId) return undefined;
-  const db = getDb();
-  const user = getUser(db, userId);
+  const db = await getDb();
+  const user = await getUser(db, userId);
   if (!user) return undefined;
-  return { user, delegation: activeDelegationFor(user.id, listDelegations(db)) };
+  return { user, delegation: activeDelegationFor(user.id, await listDelegations(db)) };
 }
 
 /** Express middleware: attach req.actor or reject with 401. */
 export function requireActor(req: Request, _res: Response, next: NextFunction): void {
-  const actor = resolveActor(req.header('x-actor-id') || undefined);
-  if (!actor) return next(unauthorized('Missing or unknown X-Actor-Id header.'));
-  req.actor = actor;
-  next();
+  resolveActor(req.header('x-actor-id') || undefined)
+    .then(actor => {
+      if (!actor) return next(unauthorized('Missing or unknown X-Actor-Id header.'));
+      req.actor = actor;
+      next();
+    })
+    .catch(next);
 }
 
 export function actorOf(req: Request): Actor {

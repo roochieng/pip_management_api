@@ -32,17 +32,17 @@ export interface ConfidentialNoteInput {
   recommendation: ConfidentialNote['recommendation'];
 }
 
-export function upsertConfidentialNote(actor: Actor, pipId: string, input: ConfidentialNoteInput): Delta {
+export async function upsertConfidentialNote(actor: Actor, pipId: string, input: ConfidentialNoteInput): Promise<Delta> {
   if (!RECOMMENDATIONS.includes(input.recommendation)) throw badRequest(`recommendation must be one of ${RECOMMENDATIONS.join(', ')}.`);
   if (input.quantitativeScore !== undefined && input.quantitativeScore !== null
     && (!Number.isInteger(input.quantitativeScore) || input.quantitativeScore < 1 || input.quantitativeScore > 5)) {
     throw badRequest('quantitativeScore must be an integer from 1 to 5.');
   }
-  return transaction(db => {
-    if (!getPip(db, pipId)) throw notFound(`PIP ${pipId} not found.`);
+  return transaction(async db => {
+    if (!(await getPip(db, pipId))) throw notFound(`PIP ${pipId} not found.`);
     const changes = new Changes(db);
     const note: ConfidentialNote = {
-      id: getConfidentialNote(db, pipId)?.id ?? newId('conf'),
+      id: (await getConfidentialNote(db, pipId))?.id ?? newId('conf'),
       pipId,
       regionalManagerId: actor.user.id,
       regionalManagerName: actor.user.name,
@@ -52,7 +52,7 @@ export function upsertConfidentialNote(actor: Actor, pipId: string, input: Confi
       recommendation: input.recommendation,
       updatedAt: new Date().toISOString(),
     };
-    saveConfidentialNote(db, note);
+    (await saveConfidentialNote(db, note));
     changes.confidentialNotes.push(note);
     return changes.toDelta();
   });
@@ -67,13 +67,13 @@ export interface DelegationInput {
   reason: string;
 }
 
-export function createDelegation(input: DelegationInput): Delta {
+export async function createDelegation(input: DelegationInput): Promise<Delta> {
   if (!isISODate(input.startDate) || !isISODate(input.endDate)) throw badRequest('startDate and endDate must be YYYY-MM-DD.');
   if (input.endDate < input.startDate) throw badRequest('endDate must be on or after startDate.');
-  return transaction(db => {
-    const rm = getUser(db, str(input.regionalManagerId, 'regionalManagerId'));
+  return transaction(async db => {
+    const rm = (await getUser(db, str(input.regionalManagerId, 'regionalManagerId')));
     if (!rm || rm.role !== 'regional_manager') throw badRequest('regionalManagerId must be a regional manager.');
-    const delegate = getUser(db, str(input.delegateId, 'delegateId'));
+    const delegate = (await getUser(db, str(input.delegateId, 'delegateId')));
     if (!delegate) throw badRequest('delegateId is not a known user.');
     if (delegate.id === rm.id) throw badRequest('A regional manager cannot delegate to themselves.');
     const changes = new Changes(db);
@@ -89,27 +89,27 @@ export function createDelegation(input: DelegationInput): Delta {
       reason: str(input.reason, 'reason', false),
       isActive: true,
     };
-    saveDelegation(db, rule);
+    (await saveDelegation(db, rule));
     changes.delegations.push(rule);
     return changes.toDelta();
   });
 }
 
-export function toggleDelegation(id: string): Delta {
-  return transaction(db => {
-    const d = getDelegation(db, id);
+export async function toggleDelegation(id: string): Promise<Delta> {
+  return transaction(async db => {
+    const d = (await getDelegation(db, id));
     if (!d) throw notFound(`Delegation ${id} not found.`);
     const changes = new Changes(db);
     const next = { ...d, isActive: !d.isActive };
-    saveDelegation(db, next);
+    (await saveDelegation(db, next));
     changes.delegations.push(next);
     return changes.toDelta();
   });
 }
 
-export function addCoachingSession(actor: Actor, input: Partial<CoachingSession>): Delta {
-  return transaction(db => {
-    const pip = getPip(db, str(input.pipId, 'pipId'));
+export async function addCoachingSession(actor: Actor, input: Partial<CoachingSession>): Promise<Delta> {
+  return transaction(async db => {
+    const pip = (await getPip(db, str(input.pipId, 'pipId')));
     if (!pip) throw notFound(`PIP ${input.pipId} not found.`);
     const changes = new Changes(db);
     const session: CoachingSession = {
@@ -125,20 +125,20 @@ export function addCoachingSession(actor: Actor, input: Partial<CoachingSession>
       challengesIdentified: str(input.challengesIdentified, 'challengesIdentified', false) || undefined,
       createdAt: new Date().toISOString(),
     };
-    insertCoachingSession(db, session);
+    (await insertCoachingSession(db, session));
     changes.coachingSessions.push(session);
     return changes.toDelta();
   });
 }
 
 /** Manual HR audit entry (e.g. a compliance review). */
-export function addHrLog(actor: Actor, input: Partial<HrGovernanceLog>): Delta {
+export async function addHrLog(actor: Actor, input: Partial<HrGovernanceLog>): Promise<Delta> {
   if (!input.actionType || !LOG_TYPES.includes(input.actionType)) throw badRequest(`actionType must be one of ${LOG_TYPES.join(', ')}.`);
-  return transaction(db => {
-    const pip = input.pipId ? getPip(db, input.pipId) : undefined;
+  return transaction(async db => {
+    const pip = input.pipId ? (await getPip(db, input.pipId)) : undefined;
     if (input.pipId && !pip) throw notFound(`PIP ${input.pipId} not found.`);
     const changes = new Changes(db);
-    changes.log({
+    await changes.log({
       pipId: pip?.id ?? '',
       staffName: pip?.staffName ?? str(input.staffName, 'staffName', false),
       actionType: input.actionType!,

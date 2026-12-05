@@ -3,7 +3,6 @@
 -- Loaded after schema.sql by `npm run db:build` (src/db/build.ts)
 -- =============================================================================
 
-PRAGMA foreign_keys = ON;
 
 -- ---------------------------------------------------------------------------
 -- Users
@@ -61,29 +60,29 @@ INSERT INTO pips (id, sfid, staff_id, staff_name, staff_email, region,
   'usr-mgr-01','David Omondi','david.omondi@enterprise.org',
   'usr-rm-01','Kennedy Kiprop','kennedy.kiprop@enterprise.org',
   'usr-ac-01','Faith Achieng','usr-coach-01','Grace Mutua','grace.mutua@enterprise.org',
-  'Enrollment','Active','Pull-Up 2',NULL,'2026-08-01','2026-09-30',0,0,NULL,NULL,'2026-08-01T08:00:00Z','2026-09-02T10:15:00Z'),
+  'Enrollment','Active','Pull-Up 2',NULL,'2026-08-01','2026-09-30',false,0,NULL,NULL,'2026-08-01T08:00:00Z','2026-09-02T10:15:00Z'),
 ('pip-102','SF-90112','usr-stf-02','Sarah Chen','sarah.chen@enterprise.org','Western Region',
   'usr-mgr-01','David Omondi','david.omondi@enterprise.org',
   'usr-rm-01','Kennedy Kiprop','kennedy.kiprop@enterprise.org',
   'usr-ac-01','Faith Achieng','usr-coach-01','Grace Mutua','grace.mutua@enterprise.org',
-  'Repayment','Active','Pull-Up 1',NULL,'2026-08-20','2026-10-20',0,0,NULL,NULL,'2026-08-20T08:00:00Z','2026-09-08T09:00:00Z'),
+  'Repayment','Active','Pull-Up 1',NULL,'2026-08-20','2026-10-20',false,0,NULL,NULL,'2026-08-20T08:00:00Z','2026-09-08T09:00:00Z'),
 ('pip-103','SF-77291','usr-stf-03','Marcus Thorne','marcus.thorne@enterprise.org','Western Region',
   'usr-mgr-01','David Omondi','david.omondi@enterprise.org',
   'usr-rm-01','Kennedy Kiprop','kennedy.kiprop@enterprise.org',
   NULL,NULL,'usr-coach-01','Grace Mutua',NULL,
-  'Enrollment','Extended','Assessment',NULL,'2026-07-01','2026-09-30',1,1,NULL,NULL,'2026-05-01T08:00:00Z','2026-08-22T10:00:00Z'),
+  'Enrollment','Extended','Assessment',NULL,'2026-07-01','2026-09-30',true,1,NULL,NULL,'2026-05-01T08:00:00Z','2026-08-22T10:00:00Z'),
 ('pip-104','SF-88301','usr-stf-04','Emily Watson','emily.watson@enterprise.org','Western Region',
   'usr-mgr-01','David Omondi','david.omondi@enterprise.org',
   'usr-rm-01','Kennedy Kiprop','kennedy.kiprop@enterprise.org',
   NULL,NULL,NULL,NULL,NULL,
-  'Repayment','Rescinded','Assessment',NULL,'2026-08-01','2026-09-30',0,0,
+  'Repayment','Rescinded','Assessment',NULL,'2026-08-01','2026-09-30',false,0,
   'Administrative misalignment: Portfolio misallocated during Q2 system migration. Real portfolio met performance threshold.',
   '2026-08-25T11:20:00Z','2026-08-01T08:00:00Z','2026-08-25T11:20:00Z'),
 ('pip-105','SF-61044','usr-stf-05','Dennis Ochieng','dennis.ochieng@enterprise.org','Eastern Region',
   'usr-mgr-02','Beatrice Ndinda','beatrice.ndinda@enterprise.org',
   'usr-rm-02','Anthony Mulei','anthony.mulei@enterprise.org',
   NULL,NULL,NULL,NULL,NULL,
-  'Enrollment','Draft','Pull-Up 1',NULL,'2026-09-15','2026-11-15',0,0,NULL,NULL,'2026-09-05T08:00:00Z','2026-09-05T08:00:00Z');
+  'Enrollment','Draft','Pull-Up 1',NULL,'2026-09-15','2026-11-15',false,0,NULL,NULL,'2026-09-05T08:00:00Z','2026-09-05T08:00:00Z');
 
 -- An Area Coordinator placed on a PIP: coach eligibility is AC or RM (not a
 -- capability coach). Targets/progress/reviews fall back to defaults in the app.
@@ -104,11 +103,11 @@ INSERT INTO pips (id, sfid, staff_id, staff_name, staff_email, region,
 INSERT INTO pip_targets (pip_id, sop_compliance_required, target_turnaround_days,
   credit_enrollment_target_kes, weekly_conversion_avg_pct, weekly_client_visits_count,
   repayment_recovery_target_kes, weekly_recovery_avg_kes, client_follow_ups_count) VALUES
-('pip-101',1,60,450000,24,18,NULL,NULL,NULL),
-('pip-102',1,60,NULL,NULL,NULL,850000,105000,35),
-('pip-103',1,90,600000,22,20,NULL,NULL,NULL),
-('pip-104',1,60,NULL,NULL,NULL,700000,85000,30),
-('pip-105',1,60,500000,25,20,NULL,NULL,NULL);
+('pip-101',true,60,450000,24,18,NULL,NULL,NULL),
+('pip-102',true,60,NULL,NULL,NULL,850000,105000,35),
+('pip-103',true,90,600000,22,20,NULL,NULL,NULL),
+('pip-104',true,60,NULL,NULL,NULL,700000,85000,30),
+('pip-105',true,60,500000,25,20,NULL,NULL,NULL);
 
 -- ---------------------------------------------------------------------------
 -- PIP progress
@@ -116,11 +115,11 @@ INSERT INTO pip_targets (pip_id, sop_compliance_required, target_turnaround_days
 INSERT INTO pip_progress (pip_id, credit_enrollment_current_kes, weekly_conversion_avg_pct,
   weekly_client_visits_count, repayment_recovery_current_kes, weekly_recovery_avg_kes,
   client_follow_ups_count, sop_compliance_passed, sop_notes) VALUES
-('pip-101',295000,19.5,16,NULL,NULL,NULL,1,'SOP compliance verified in all group meetings.'),
-('pip-102',NULL,NULL,NULL,210000,92000,29,1,'Receipting protocols followed without exceptions.'),
-('pip-103',520000,21.2,19,NULL,NULL,NULL,1,NULL),
-('pip-104',NULL,NULL,NULL,680000,86000,32,1,NULL),
-('pip-105',0,0,0,NULL,NULL,NULL,1,NULL);
+('pip-101',295000,19.5,16,NULL,NULL,NULL,true,'SOP compliance verified in all group meetings.'),
+('pip-102',NULL,NULL,NULL,210000,92000,29,true,'Receipting protocols followed without exceptions.'),
+('pip-103',520000,21.2,19,NULL,NULL,NULL,true,NULL),
+('pip-104',NULL,NULL,NULL,680000,86000,32,true,NULL),
+('pip-105',0,0,0,NULL,NULL,NULL,true,NULL);
 
 -- ---------------------------------------------------------------------------
 -- Stage reviews (4 per PIP)
@@ -129,39 +128,39 @@ INSERT INTO stage_reviews (pip_id, stage, scheduled_date, due_date, completed_da
   manager_rating, manager_quantitative_score, manager_feedback, manager_submitted_at, manager_submitted_by,
   staff_reflection, staff_reflection_submitted_at, coach_feedback) VALUES
 -- pip-101
-('pip-101','pullUp1','2026-08-15','2026-08-17','2026-08-16',1,3,65,
+('pip-101','pullUp1','2026-08-15','2026-08-17','2026-08-16',true,3,65,
   'Arun showed initial momentum in farmer mobilization. Group turnout increased by 15%, but conversion turnaround needs tightened follow-up.',
   '2026-08-16T14:32:00Z','David Omondi',
   'I adjusted my mobilization schedule to morning hours when farmers are readily available. Group attendance improved, but loan paperwork is taking longer.',
   '2026-08-15T18:10:00Z',
   'Reviewed farmer pitch scripts with Arun. He is adopting the revised value proposition well.'),
-('pip-101','pullUp2','2026-09-01','2026-09-03',NULL,0,NULL,NULL,NULL,NULL,NULL,
+('pip-101','pullUp2','2026-09-01','2026-09-03',NULL,false,NULL,NULL,NULL,NULL,NULL,
   'I have conducted 16 visits this week and partnered with local group leaders. Anticipating higher conversion numbers by Friday.',
   '2026-09-02T10:15:00Z',NULL),
-('pip-101','pullUp3','2026-09-15','2026-09-17',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-101','final','2026-09-30','2026-09-30',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-101','pullUp3','2026-09-15','2026-09-17',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-101','final','2026-09-30','2026-09-30',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
 -- pip-102
-('pip-102','pullUp1','2026-09-08','2026-09-12',NULL,0,NULL,NULL,NULL,NULL,NULL,
+('pip-102','pullUp1','2026-09-08','2026-09-12',NULL,false,NULL,NULL,NULL,NULL,NULL,
   'Focusing on high-risk portfolio clusters in Kakamega. Repayment commitments secured for 14 delayed accounts.',
   '2026-09-08T09:00:00Z',NULL),
-('pip-102','pullUp2','2026-09-24','2026-09-26',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-102','pullUp3','2026-10-08','2026-10-10',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-102','final','2026-10-20','2026-10-20',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-102','pullUp2','2026-09-24','2026-09-26',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-102','pullUp3','2026-10-08','2026-10-10',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-102','final','2026-10-20','2026-10-20',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
 -- pip-103
-('pip-103','pullUp1','2026-07-15','2026-07-17',NULL,1,3,NULL,'Re-routing implemented. Marcus is catching up quickly.',NULL,NULL,NULL,NULL,NULL),
-('pip-103','pullUp2','2026-08-01','2026-08-03',NULL,1,4,NULL,'Strong recovery. Close to reaching target turnaround.',NULL,NULL,NULL,NULL,NULL),
-('pip-103','pullUp3','2026-08-20','2026-08-22',NULL,1,4,NULL,'Conversion rate stabilized at 21.2%.',NULL,NULL,NULL,NULL,NULL),
-('pip-103','final','2026-09-30','2026-09-30',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-103','pullUp1','2026-07-15','2026-07-17',NULL,true,3,NULL,'Re-routing implemented. Marcus is catching up quickly.',NULL,NULL,NULL,NULL,NULL),
+('pip-103','pullUp2','2026-08-01','2026-08-03',NULL,true,4,NULL,'Strong recovery. Close to reaching target turnaround.',NULL,NULL,NULL,NULL,NULL),
+('pip-103','pullUp3','2026-08-20','2026-08-22',NULL,true,4,NULL,'Conversion rate stabilized at 21.2%.',NULL,NULL,NULL,NULL,NULL),
+('pip-103','final','2026-09-30','2026-09-30',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
 -- pip-104
-('pip-104','pullUp1','2026-08-15','2026-08-17',NULL,1,5,NULL,'Re-audit of portfolio proved false flag.',NULL,NULL,NULL,NULL,NULL),
-('pip-104','pullUp2','2026-09-01','2026-09-03',NULL,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-104','pullUp3','2026-09-15','2026-09-17',NULL,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-104','final','2026-09-30','2026-09-30',NULL,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-104','pullUp1','2026-08-15','2026-08-17',NULL,true,5,NULL,'Re-audit of portfolio proved false flag.',NULL,NULL,NULL,NULL,NULL),
+('pip-104','pullUp2','2026-09-01','2026-09-03',NULL,true,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-104','pullUp3','2026-09-15','2026-09-17',NULL,true,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-104','final','2026-09-30','2026-09-30',NULL,true,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
 -- pip-105
-('pip-105','pullUp1','2026-10-01','2026-10-03',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-105','pullUp2','2026-10-15','2026-10-17',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-105','pullUp3','2026-10-30','2026-11-01',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-('pip-105','final','2026-11-15','2026-11-15',NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+('pip-105','pullUp1','2026-10-01','2026-10-03',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-105','pullUp2','2026-10-15','2026-10-17',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-105','pullUp3','2026-10-30','2026-11-01',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+('pip-105','final','2026-11-15','2026-11-15',NULL,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
 
 -- ---------------------------------------------------------------------------
 -- Historical cycles
@@ -174,7 +173,7 @@ INSERT INTO historical_cycles (cycle_id, pip_id, cycle_name, start_date, end_dat
   prior_sop_compliance_passed) VALUES
 ('hist-01','pip-103','Q2 Initial Cycle (May - Jun 2026)','2026-05-01','2026-06-30','Extended',
   'Severe rainfall and bridge washouts disrupted Bungoma north routes for 3 weeks. HR approved 30-day extension with carry-forward baseline.',
-  60,60,500000,25,20,NULL,NULL,NULL,340000,NULL,1);
+  60,60,500000,25,20,NULL,NULL,NULL,340000,NULL,true);
 
 -- ---------------------------------------------------------------------------
 -- Confidential RM notes
@@ -194,7 +193,7 @@ INSERT INTO confidential_notes (id, pip_id, regional_manager_id, regional_manage
 INSERT INTO delegations (id, regional_manager_id, regional_manager_name, delegate_id, delegate_name,
   delegate_role, start_date, end_date, reason, is_active) VALUES
 ('del-01','usr-rm-01','Kennedy Kiprop','usr-ac-01','Faith Achieng','Deputy Regional Manager (DRM)',
-  '2026-09-15','2026-10-31','Annual Operational Field Inspection & Leave — Faith Achieng acts with RM authority.',1);
+  '2026-09-15','2026-10-31','Annual Operational Field Inspection & Leave — Faith Achieng acts with RM authority.',true);
 
 -- ---------------------------------------------------------------------------
 -- Coaching sessions

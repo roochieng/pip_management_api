@@ -32,13 +32,16 @@ export class Changes {
   constructor(private db: Db) {}
 
   /** Persist a PIP and record it as changed. */
-  savePip(pip: PipRecord): void {
-    savePip(this.db, pip);
+  async savePip(pip: PipRecord): Promise<void> {
+    await savePip(this.db, pip);
     this.pips.set(pip.id, pip);
   }
 
   /** Append an audit entry, attributed to `actor` (or the system when absent). */
-  log(entry: Omit<HrGovernanceLog, 'id' | 'timestamp' | 'performedBy' | 'performedByEmail'>, actor?: Actor): HrGovernanceLog {
+  async log(
+    entry: Omit<HrGovernanceLog, 'id' | 'timestamp' | 'performedBy' | 'performedByEmail'>,
+    actor?: Actor,
+  ): Promise<HrGovernanceLog> {
     const log: HrGovernanceLog = {
       ...entry,
       performedBy: actor ? actor.user.name : 'System (Auto-Assign)',
@@ -46,7 +49,7 @@ export class Changes {
       id: newId('hr-log'),
       timestamp: new Date().toISOString(),
     };
-    insertHrLog(this.db, log);
+    await insertHrLog(this.db, log);
     this.hrLogs.unshift(log);
     return log;
   }
@@ -55,14 +58,14 @@ export class Changes {
     this.uploadsChanged = true;
   }
 
-  toDelta<R>(result?: R): Delta<R> {
+  async toDelta<R>(result?: R): Promise<Delta<R>> {
     const d: Delta<R> = {};
     if (this.pips.size) d.pips = [...this.pips.values()];
     if (this.hrLogs.length) d.hrLogs = this.hrLogs;
     if (this.confidentialNotes.length) d.confidentialNotes = this.confidentialNotes;
     if (this.delegations.length) d.delegations = this.delegations;
     if (this.coachingSessions.length) d.coachingSessions = this.coachingSessions;
-    if (this.uploadsChanged) d.uploadRows = listUploadRows(this.db);
+    if (this.uploadsChanged) d.uploadRows = await listUploadRows(this.db);
     if (result !== undefined) d.result = result;
     return d;
   }
