@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env*
+!.env.example
+# The SQLite database is generated from db/schema.sql + db/seed.sql
+db/*.db
+db/*.db-journal
+db/*.db-wal
+db/*.db-shm
